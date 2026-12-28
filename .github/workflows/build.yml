@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      # 1. Lấy mã nguồn
+      # 1. Lấy mã nguồn từ repository
       - name: Checkout source
         uses: actions/checkout@v4
 
@@ -31,7 +31,7 @@ jobs:
         with:
           packages: platform-tools
 
-      # 4. Cài Android SDK 35
+      # 4. Cài Android Platform 35 và Build Tools
       - name: Install Android SDK packages
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
@@ -42,18 +42,42 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # 6. Tự động tìm thư mục chứa Gradle project
+      # 6. Giải nén mã nguồn Android
+      - name: Extract SifuSpeedUp ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="SifuSpeedUp.zip"
+
+          if [[ ! -f "$ZIP_FILE" ]]; then
+            echo "::error::SifuSpeedUp.zip not found!"
+            echo "Available ZIP files:"
+            find . -maxdepth 4 -type f -name "*.zip" -print
+            exit 1
+          fi
+
+          echo "Found archive: $ZIP_FILE"
+
+          rm -rf extracted
+          mkdir -p extracted
+
+          unzip -o "$ZIP_FILE" -d extracted
+
+          echo "========== EXTRACTED PROJECT FILES =========="
+          find extracted -maxdepth 7 -type f | sort | head -200
+
+      # 7. Tự động tìm thư mục Android Gradle
       - name: Locate Android Gradle project
         id: locate
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "========== REPOSITORY STRUCTURE =========="
-          ls -la
+          echo "========== SEARCHING GRADLE PROJECT =========="
 
           mapfile -t SETTINGS_FILES < <(
-            find . -type f \
+            find extracted -type f \
               \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
               -not -path "*/.git/*" \
               -not -path "*/.gradle/*" \
@@ -63,52 +87,41 @@ jobs:
 
           GRADLE_ROOT=""
 
-          # Ưu tiên project có module app
+          # Ưu tiên tìm project có module app
           for SETTINGS_FILE in "${SETTINGS_FILES[@]}"; do
             CANDIDATE_ROOT="$(dirname "$SETTINGS_FILE")"
 
             if [[ -f "$CANDIDATE_ROOT/app/build.gradle" ]] || \
                [[ -f "$CANDIDATE_ROOT/app/build.gradle.kts" ]]; then
+
               GRADLE_ROOT="$CANDIDATE_ROOT"
               break
             fi
           done
 
-          # Nếu không tìm được module app trực tiếp,
-          # chọn Gradle settings đầu tiên để kiểm tra tiếp.
-          if [[ -z "$GRADLE_ROOT" ]] && \
-             [[ ${#SETTINGS_FILES[@]} -gt 0 ]]; then
-            GRADLE_ROOT="$(dirname "${SETTINGS_FILES[0]}")"
-          fi
-
-          # Không có Gradle settings: báo lỗi rõ ràng
+          # Báo lỗi nếu không tìm thấy project hợp lệ
           if [[ -z "$GRADLE_ROOT" ]]; then
-            echo "::error::No Gradle project found!"
-            echo "Files related to Android/Gradle:"
-            find . -maxdepth 5 -type f \
-              \( -name "build.gradle" \
-              -o -name "build.gradle.kts" \
-              -o -name "settings.gradle" \
+            echo "::error::Android Gradle project with app module not found!"
+
+            echo "========== DETECTED GRADLE FILES =========="
+            find extracted -maxdepth 8 -type f \
+              \( -name "settings.gradle" \
               -o -name "settings.gradle.kts" \
+              -o -name "build.gradle" \
+              -o -name "build.gradle.kts" \
               -o -name "AndroidManifest.xml" \) \
-              -print | sort || true
+              -print | sort
+
             exit 1
           fi
 
-          echo "Found Gradle root: $GRADLE_ROOT"
-
-          echo "Gradle files:"
-          find "$GRADLE_ROOT" -maxdepth 4 -type f \
-            \( -name "build.gradle" \
-            -o -name "build.gradle.kts" \
-            -o -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
-            -print | sort
+          echo "========== PROJECT FOUND =========="
+          echo "Gradle root: $GRADLE_ROOT"
 
           echo "gradle_root=$GRADLE_ROOT" >> "$GITHUB_OUTPUT"
 
-      # 7. Build APK
-      - name: Build debug APK
+      # 8. Build APK
+      - name: Build Sifu SpeedUp APK
         id: build
         shell: bash
         env:
@@ -116,31 +129,38 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Building project at: $GRADLE_ROOT"
+          echo "========== STARTING APK BUILD =========="
+          echo "Project: $GRADLE_ROOT"
 
           gradle --no-daemon \
             --stacktrace \
             -p "$GRADLE_ROOT" \
             :app:assembleDebug
 
-          # Tự tìm APK sau khi build
+          echo "========== SEARCHING GENERATED APK =========="
+
           APK_FILE="$(find "$GRADLE_ROOT" \
             -type f \
             -path '*/build/outputs/apk/debug/*.apk' \
             -print -quit)"
 
           if [[ -z "$APK_FILE" ]]; then
-            echo "::error::Build completed but debug APK was not found!"
+            echo "::error::APK not found after build!"
+
             find "$GRADLE_ROOT" -type f \
-              -path '*/build/outputs/apk/*' -print || true
+              -path '*/build/outputs/apk/*' \
+              -print || true
+
             exit 1
           fi
 
-          echo "APK generated: $APK_FILE"
+          echo "APK successfully generated:"
+          echo "$APK_FILE"
+
           echo "apk_path=$APK_FILE" >> "$GITHUB_OUTPUT"
 
-      # 8. Xuất APK thành artifact
-      - name: Upload APK
+      # 9. Upload APK lên GitHub Actions
+      - name: Upload Sifu SpeedUp APK
         uses: actions/upload-artifact@v4
         with:
           name: Sifu-SpeedUp-debug-APK
