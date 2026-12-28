@@ -1,0 +1,149 @@
+
+name: Build Sifu SpeedUp APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      # 1. Lấy mã nguồn
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      # 2. Cài Java 17
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 3. Cài Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      # 4. Cài Android SDK 35
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      # 5. Cài Gradle 8.9
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # 6. Tự động tìm thư mục chứa Gradle project
+      - name: Locate Android Gradle project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "========== REPOSITORY STRUCTURE =========="
+          ls -la
+
+          mapfile -t SETTINGS_FILES < <(
+            find . -type f \
+              \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+              -not -path "*/.git/*" \
+              -not -path "*/.gradle/*" \
+              -not -path "*/build/*" \
+              -print | sort
+          )
+
+          GRADLE_ROOT=""
+
+          # Ưu tiên project có module app
+          for SETTINGS_FILE in "${SETTINGS_FILES[@]}"; do
+            CANDIDATE_ROOT="$(dirname "$SETTINGS_FILE")"
+
+            if [[ -f "$CANDIDATE_ROOT/app/build.gradle" ]] || \
+               [[ -f "$CANDIDATE_ROOT/app/build.gradle.kts" ]]; then
+              GRADLE_ROOT="$CANDIDATE_ROOT"
+              break
+            fi
+          done
+
+          # Nếu không tìm được module app trực tiếp,
+          # chọn Gradle settings đầu tiên để kiểm tra tiếp.
+          if [[ -z "$GRADLE_ROOT" ]] && \
+             [[ ${#SETTINGS_FILES[@]} -gt 0 ]]; then
+            GRADLE_ROOT="$(dirname "${SETTINGS_FILES[0]}")"
+          fi
+
+          # Không có Gradle settings: báo lỗi rõ ràng
+          if [[ -z "$GRADLE_ROOT" ]]; then
+            echo "::error::No Gradle project found!"
+            echo "Files related to Android/Gradle:"
+            find . -maxdepth 5 -type f \
+              \( -name "build.gradle" \
+              -o -name "build.gradle.kts" \
+              -o -name "settings.gradle" \
+              -o -name "settings.gradle.kts" \
+              -o -name "AndroidManifest.xml" \) \
+              -print | sort || true
+            exit 1
+          fi
+
+          echo "Found Gradle root: $GRADLE_ROOT"
+
+          echo "Gradle files:"
+          find "$GRADLE_ROOT" -maxdepth 4 -type f \
+            \( -name "build.gradle" \
+            -o -name "build.gradle.kts" \
+            -o -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \) \
+            -print | sort
+
+          echo "gradle_root=$GRADLE_ROOT" >> "$GITHUB_OUTPUT"
+
+      # 7. Build APK
+      - name: Build debug APK
+        id: build
+        shell: bash
+        env:
+          GRADLE_ROOT: ${{ steps.locate.outputs.gradle_root }}
+        run: |
+          set -euo pipefail
+
+          echo "Building project at: $GRADLE_ROOT"
+
+          gradle --no-daemon \
+            --stacktrace \
+            -p "$GRADLE_ROOT" \
+            :app:assembleDebug
+
+          # Tự tìm APK sau khi build
+          APK_FILE="$(find "$GRADLE_ROOT" \
+            -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)"
+
+          if [[ -z "$APK_FILE" ]]; then
+            echo "::error::Build completed but debug APK was not found!"
+            find "$GRADLE_ROOT" -type f \
+              -path '*/build/outputs/apk/*' -print || true
+            exit 1
+          fi
+
+          echo "APK generated: $APK_FILE"
+          echo "apk_path=$APK_FILE" >> "$GITHUB_OUTPUT"
+
+      # 8. Xuất APK thành artifact
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sifu-SpeedUp-debug-APK
+          path: ${{ steps.build.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 14
